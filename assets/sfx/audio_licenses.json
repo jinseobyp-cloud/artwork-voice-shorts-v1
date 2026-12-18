@@ -1,0 +1,41 @@
+{
+  "schema_version": "6.0",
+  "updated_at": "2026-12-08T02:26:17.464536+00:00",
+  "files": [
+    {
+      "filename": "camera_shutter.wav",
+      "source_url": "local://dev-synthetic-placeholder",
+      "license_type": "Dev-Synthetic-Temp",
+      "verified_at": "2026-12-08T02:26:17.464536+00:00",
+      "sha256": "9fb885b46dbc99214c49969b0cd548bc1108c2e6c8c9a874b2d567049dcab1ae"
+    },
+    {
+      "filename": "hook_hit.wav",
+      "source_url": "https://freesound.org/s/743744/",
+      "license_type": "CC0",
+      "verified_at": "2026-12-03T01:48:00.808462+00:00",
+      "sha256": "70220cb35aa6aee595d1ef9272d23733255e3062877b40070e7e8307c3cc5f73"
+    },
+    {
+      "filename": "paper_turn.wav",
+      "source_url": "local://dev-synthetic-placeholder",
+      "license_type": "Dev-Synthetic-Temp",
+      "verified_at": "2026-12-08T02:26:17.464536+00:00",
+      "sha256": "ef29c9faa028295577f8aa941729b4ecfa7801abead8dd057d478c46581a540c"
+    },
+    {
+      "filename": "pencil_trace.wav",
+      "source_url": "https://freesound.org/s/849829/",
+      "license_type": "CC0",
+      "verified_at": "2026-12-03T01:48:00.808462+00:00",
+      "sha256": "22d55698806ade291d1cf758b0557afe2309246814c2780d4ce7761cbf177c5a"
+    },
+    {
+      "filename": "whoosh_soft.wav",
+      "source_url": "https://freesound.org/s/860152/",
+      "license_type": "CC0",
+      "verified_at": "2026-12-03T01:48:00.808462+00:00",
+      "sha256": "337496d6015d15a56ecd925e5064c9437560ac7f7a1ff09abd15774bc9384012"
+    }
+  ]
+}

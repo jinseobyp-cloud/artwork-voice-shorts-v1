@@ -1,0 +1,12 @@
+# API 키 및 보안 파일 절대 업로드 금지
+.env
+.env.*
+!.env.example
+
+# 파이프라인 임시 빌드 및 파이썬 캐시
+__pycache__/
+*.pyc
+build/
+*.tmp.mp4
+*.tmp.m4a
+*.tmp.wav

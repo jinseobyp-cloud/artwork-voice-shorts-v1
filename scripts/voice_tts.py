@@ -1,0 +1,305 @@
+"""Google AI Studio TTS & Audio-Driven Timeline Builder for artwork-voice-shorts-v1."""
+from __future__ import annotations
+
+import math
+import os
+import struct
+import subprocess
+import wave
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+SKILL_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+DEFAULT_VOICE_NAME = "Charon"  # Deep, calm documentary-friendly voice
+
+
+def load_api_key(project_root: Path | None = None) -> str:
+    """Load GEMINI_API_KEY from project .env or skill .env without exposing secrets."""
+    candidates = []
+    if project_root is not None:
+        candidates.append(project_root / ".env")
+    candidates.append(SKILL_ROOT / ".env")
+    for env_path in candidates:
+        if env_path.is_file():
+            load_dotenv(dotenv_path=env_path, override=False)
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key or key.startswith("여기에_") or key == "YOUR_API_KEY_HERE":
+        return ""
+    return key
+
+
+def probe_wav_duration_ffprobe(wav_path: Path | str) -> float:
+    """Measure exact WAV duration in seconds using ffprobe (with wave fallback)."""
+    p = Path(wav_path)
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(p),
+            ],
+            text=True,
+            timeout=30,
+        ).strip()
+        return float(out)
+    except Exception:
+        with wave.open(str(p), "rb") as wf:
+            return float(wf.getnframes()) / float(max(1, wf.getframerate()))
+
+
+def normalize_wav_48k(src: Path | str, dst: Path | str, trim_silence: bool = True) -> Path:
+    """Normalize any audio/PCM-wrapped WAV to 48kHz stereo pcm_s16le."""
+    src_p, dst_p = Path(src), Path(dst)
+    dst_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = dst_p.with_suffix(".tmp.wav")
+    af = (
+        "silenceremove=start_periods=1:start_silence=0.03:start_threshold=-48dB,"
+        "areverse,silenceremove=start_periods=1:start_silence=0.03:start_threshold=-48dB,areverse"
+        if trim_silence
+        else "anull"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-nostdin",
+        "-i",
+        str(src_p),
+        "-af",
+        af,
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        str(tmp_p),
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    if dst_p.exists():
+        dst_p.unlink()
+    tmp_p.replace(dst_p)
+    return dst_p
+
+
+def _write_pcm_as_wav(pcm_bytes: bytes, dst: Path, sample_rate: int = 24000) -> Path:
+    """Wrap raw 16-bit mono PCM bytes from Gemini TTS into a valid WAV file."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(dst), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return dst
+
+
+def _synthesize_scratch_wav(dst: Path, text: str, sample_rate: int = 48000) -> Path:
+    """Generate a deterministic scratch WAV for offline testing without API calls."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    chars = max(8, len([c for c in text if not c.isspace()]))
+    dur = max(2.2, min(11.0, chars * 0.145 + 0.5))
+    n_samples = int(round(dur * sample_rate))
+    tmp = dst.with_suffix(".tmp.wav")
+    with wave.open(str(tmp), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        frames = bytearray()
+        for i in range(n_samples):
+            t = i / float(sample_rate)
+            env = 1.0
+            if t < 0.06:
+                env = t / 0.06
+            elif t > dur - 0.06:
+                env = max(0.0, (dur - t) / 0.06)
+            val = int(round(1400.0 * env * math.sin(2.0 * math.pi * 196.0 * t)))
+            frames.extend(struct.pack("<hh", val, val))
+        wf.writeframes(bytes(frames))
+    if dst.exists():
+        dst.unlink()
+    tmp.replace(dst)
+    return dst
+
+
+def synthesize_cut_tts(
+    *,
+    api_key: str,
+    narration: str,
+    voice_direction: str,
+    out_wav: Path,
+    voice_name: str = DEFAULT_VOICE_NAME,
+    model: str = DEFAULT_TTS_MODEL,
+) -> Path:
+    """Call Google AI Studio TTS (google-genai) for one cut and save normalized 48kHz WAV."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1alpha"})
+    prompt = narration.strip()
+    if voice_direction.strip():
+        prompt = f"[Voice Direction: {voice_direction.strip()}]\n{prompt}"
+
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_modalities=["AUDIO"],
+            speech_config=types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                )
+            ),
+        ),
+    )
+
+    audio_bytes: bytes | None = None
+    mime_type = ""
+    for cand in getattr(response, "candidates", []) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", []) or []:
+            inline = getattr(part, "inline_data", None)
+            if inline and getattr(inline, "data", None):
+                audio_bytes = inline.data
+                mime_type = str(getattr(inline, "mime_type", "") or "")
+                break
+        if audio_bytes:
+            break
+
+    if not audio_bytes:
+        raise RuntimeError("Google AI Studio TTS returned no audio data.")
+
+    raw_path = out_wav.with_suffix(".raw.wav")
+    if "pcm" in mime_type.lower() or not mime_type or audio_bytes[:4] != b"RIFF":
+        _write_pcm_as_wav(audio_bytes, raw_path, sample_rate=24000)
+    else:
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path.write_bytes(audio_bytes)
+
+    normalize_wav_48k(raw_path, out_wav, trim_silence=True)
+    if raw_path.exists():
+        raw_path.unlink()
+    return out_wav
+
+
+def generate_voice_and_timeline(
+    project: dict[str, Any],
+    project_root: Path,
+    lang: str = "ko",
+    *,
+    scratch_mode: bool = False,
+) -> dict[str, Any]:
+    """Generate cut_01.wav..cut_NN.wav via Google AI Studio TTS and build audio-driven timeline."""
+    voice_dir = project_root / "build" / lang / "voice"
+    voice_dir.mkdir(parents=True, exist_ok=True)
+
+    api_key = "" if scratch_mode else load_api_key(project_root)
+    if not scratch_mode and not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY가 설정되지 않았습니다. "
+            f"{SKILL_ROOT / '.env'} 파일에 Google AI Studio API 키를 붙여넣어 주세요."
+        )
+
+    tts_cfg = project.get("tts") or {}
+    model = str(tts_cfg.get("model") or DEFAULT_TTS_MODEL)
+    voice_name = str(tts_cfg.get(f"voice_name_{lang}") or tts_cfg.get("voice_name") or DEFAULT_VOICE_NAME)
+    runtime_profile = str(project.get("runtime_profile") or "tiktok_60plus")
+
+    cuts = list(project.get("cuts") or [])
+    if not cuts:
+        raise ValueError("project.json에 'cuts' 항목이 비어 있습니다.")
+
+    timeline_cuts: list[dict[str, Any]] = []
+    cursor = 0.0
+
+    for idx, cut in enumerate(cuts, start=1):
+        cid = str(cut.get("id") or f"cut_{idx:02d}")
+        narration = str(cut.get(f"narration_{lang}") or cut.get("narration") or "").strip()
+        subtitle = str(cut.get(f"subtitle_{lang}") or cut.get("subtitle") or "").strip()
+        direction = str(cut.get(f"voice_direction_{lang}") or cut.get("voice_direction") or "").strip()
+
+        wav_path = voice_dir / f"cut_{idx:02d}.wav"
+        has_voice = bool(narration)
+
+        if has_voice:
+            existing_wav = cut.get(f"audio_{lang}") or cut.get("audio")
+            if existing_wav and (project_root / existing_wav).is_file():
+                normalize_wav_48k(project_root / existing_wav, wav_path, trim_silence=True)
+            elif wav_path.is_file() and not project.get("force_tts", False):
+                pass  # Reuse already-generated cut_XX.wav to preserve TTS quota
+            elif scratch_mode:
+                _synthesize_scratch_wav(wav_path, narration)
+            else:
+                synthesize_cut_tts(
+                    api_key=api_key,
+                    narration=narration,
+                    voice_direction=direction,
+                    out_wav=wav_path,
+                    voice_name=voice_name,
+                    model=model,
+                )
+            speech_dur = probe_wav_duration_ffprobe(wav_path)
+        else:
+            speech_dur = 0.0
+
+        # Cut 1: 0.2s immediate voice hook (lead_pad <= 0.18s)
+        if idx == 1:
+            lead_pad = float(cut.get("lead_pad_sec", 0.15))
+            lead_pad = max(0.05, min(0.18, lead_pad))
+            tail_pad = float(cut.get("tail_pad_sec", cut.get("padding_sec", 0.22)))
+            tail_pad = max(0.10, min(1.50, tail_pad))
+        elif "tail_pad_sec" in cut:
+            lead_pad = max(0.05, min(0.50, float(cut.get("lead_pad_sec", 0.08))))
+            tail_pad = max(0.10, min(1.50, float(cut["tail_pad_sec"])))
+        else:
+            pad = float(cut.get("padding_sec", 0.24))
+            pad = max(0.15, min(1.20, pad))
+            lead_pad = pad * 0.5
+            tail_pad = pad * 0.5
+
+        is_ending = str(cut.get("shot_type") or "") == "gallery_linger_voice"
+        if is_ending:
+            linger_sec = float(cut.get("linger_sec", 3.0))
+            linger_sec = max(2.5, min(3.5, linger_sec))
+            cut_dur = (lead_pad + speech_dur + linger_sec) if has_voice else linger_sec
+        else:
+            cut_dur = (lead_pad + speech_dur + tail_pad) if has_voice else float(cut.get("duration_sec", 3.0))
+
+        voice_start_sec = cursor + lead_pad if has_voice else None
+        timeline_cuts.append(
+            {
+                "id": cid,
+                "index": idx,
+                "start_sec": round(cursor, 3),
+                "end_sec": round(cursor + cut_dur, 3),
+                "duration_sec": round(cut_dur, 3),
+                "shot_type": cut.get("shot_type") or ("cold_open_macro" if idx == 1 else "push_in"),
+                "artwork_id": cut.get("artwork_id"),
+                "start_roi": cut.get("start_roi"),
+                "end_roi": cut.get("end_roi"),
+                "narration": narration,
+                "subtitle": subtitle,
+                "voice_direction": direction,
+                "wav_path": str(wav_path) if has_voice else None,
+                "voice_start_sec": round(voice_start_sec, 3) if voice_start_sec is not None else None,
+                "voice_duration_sec": round(speech_dur, 3),
+                "sfx": cut.get("sfx"),
+                "plaque_lines": cut.get("plaque_lines"),
+                "censor_regions": cut.get("censor_regions"),
+            }
+        )
+        cursor += cut_dur
+
+    return {
+        "project_id": project.get("project_id", "artwork_project"),
+        "lang": lang,
+        "runtime_profile": runtime_profile,
+        "total_duration_sec": round(cursor, 3),
+        "cuts": timeline_cuts,
+    }

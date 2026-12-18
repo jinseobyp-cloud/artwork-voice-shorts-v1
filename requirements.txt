@@ -1,0 +1,4 @@
+Pillow>=11.0.0
+fonttools>=4.50.0
+google-genai>=1.0.0
+python-dotenv>=1.0.0
