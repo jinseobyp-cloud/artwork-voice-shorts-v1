@@ -65,3 +65,13 @@ description: >
 - `scripts/audio_mixer.py`: FFmpeg 3-Bus(Voice + BGM `-14dB` 사이드체인 덕킹 + SFX) 오디오 믹서 (`-16.0 LUFS` 정규화)
 - `scripts/qc_validator.py`: 저작권 4중 확인(`evidence/`), 금지 평가어·어미 반복·법무 괄호 유출 차단, BGM 무드 가드, 음성 끊김/무음 및 `-16.0 LUFS` 오차 검증기
 - `scripts/pipeline.py`: 위 4개 모듈을 하나로 묶어 `project.json` → `E:\유튜브 쇼츠\완성본_음성\{project}\{lang}\` 자동 출고까지 원클릭으로 실행하는 마스터 파이프라인
+
+---
+
+## 8. 고흐 10편 특별전 확정 기본값 (Permanent Series Preset)
+- **음성**: `Charon` 고정, 1.0배속, **전체 대사 단 1회 API 호출 + 무음 구간 DP 자동 분할(`single_call_tts=True`)**. 엔딩 멘트는 `"고흐 특별 전시, N번째 작품..."` 형태로 작성해 오발음(`특별천`) 방지.
+- **자막 & 그라데이션**: `NotoSerifKR-Bold.otf` `58px` (`<= 720px`, `y <= 1380px`), 컷당 핵심 단어 1~2개 `[gold]`(`#FFD84D`) 강조, 경계선 없는 하단 smoothstep 그라데이션.
+- **상단 배지**: `series_badge` (`"고흐 특별전 · NN/10"`) 알약형 반투명 배지 + 얇은 골드 테두리 (`고흐 특별전` 골드 / `· NN/10` 흰색).
+- **공용 표지 (`cover_{lang}.jpg`)**: `1080×1920` (인스타 3:4 / 틱톡 / 쇼츠 공용 안전구역 `y=340~1440`, 좌우 여백 `90px`), `42px` 배지(`y=380`) + `80px` 2줄 후킹(`y=1120~1315`) + 골드 구분선 + `30px` 작품명(연도)(`y=1368`). `include_cover_intro=true` 시 맨 앞 `0.1초`(3프레임) 삽입 가능.
+- **고정 연출**: 인물 머리 잘림 방지(`_compute_roi_box`), 은은한 3-Bus BGM 덕킹(`-14dB`, `-16.0 LUFS`), 웜 화이트(`#F7F5F0`) 액자 도록 엔딩 유지.
+- **마스터 편성표**: `references/gogh_special_10_master_schedule.json` 및 `.md` 참조. 회차 요청 시 표의 `cover_line1` (흰색) + `cover_line2` (골드)로 `cover_ko.jpg` 생성 및 `title_ko`를 결과 안내에 함께 제공.

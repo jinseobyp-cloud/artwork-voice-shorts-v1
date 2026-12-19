@@ -1,0 +1,104 @@
+{
+  "series_name": "고흐 10편 특별전",
+  "total_episodes": 10,
+  "defaults": {
+    "lang": "ko",
+    "runtime_profile": "tiktok_60plus",
+    "voice_name_ko": "Charon",
+    "single_call_tts": true,
+    "subtitle_font_size": 58,
+    "ending_pronunciation_rule": "고흐 특별 전시, N번째 작품, ..."
+  },
+  "episodes": [
+    {
+      "episode": 1,
+      "series_badge": "고흐 특별전 · 01/10",
+      "artwork_ko": "감자 먹는 사람들",
+      "title_ko": "고흐가 평생 가장 아꼈던 ‘어두운 그림’의 비밀 [고흐 특별전 1/10]",
+      "cover_line1": "고흐가 평생 아낀",
+      "cover_line2": "가장 어두운 명화",
+      "cover_hook_ko": "고흐가 평생 아낀\n[gold]가장 어두운 명화[/gold]"
+    },
+    {
+      "episode": 2,
+      "series_badge": "고흐 특별전 · 02/10",
+      "artwork_ko": "밤의 카페 테라스",
+      "title_ko": "고흐가 검은 물감을 단 한 방울도 안 쓴 이유 [고흐 특별전 2/10]",
+      "cover_line1": "검은색 없이 그린",
+      "cover_line2": "가장 빛나는 밤",
+      "cover_hook_ko": "검은색 없이 그린\n[gold]가장 빛나는 밤[/gold]"
+    },
+    {
+      "episode": 3,
+      "series_badge": "고흐 특별전 · 03/10",
+      "artwork_ko": "아를의 침실",
+      "title_ko": "고흐의 침실이 유독 삐뚤어져 보이는 진짜 이유 [고흐 특별전 3/10]",
+      "cover_line1": "침실이 삐뚤어진",
+      "cover_line2": "진짜 이유",
+      "cover_hook_ko": "침실이 삐뚤어진\n[gold]진짜 이유[/gold]"
+    },
+    {
+      "episode": 4,
+      "series_badge": "고흐 특별전 · 04/10",
+      "artwork_ko": "해바라기",
+      "title_ko": "고흐의 해바라기가 사실은 ‘기다림’의 그림인 이유 [고흐 특별전 4/10]",
+      "cover_line1": "고갱을 기다리며 칠한",
+      "cover_line2": "눈부신 노란빛",
+      "cover_hook_ko": "고갱을 기다리며 칠한\n[gold]눈부신 노란빛[/gold]"
+    },
+    {
+      "episode": 5,
+      "series_badge": "고흐 특별전 · 05/10",
+      "artwork_ko": "귀에 붕대를 감은 자화상",
+      "title_ko": "귀를 자른 직후, 고흐가 곧바로 붓을 든 이유 [고흐 특별전 5/10]",
+      "cover_line1": "귀를 자른 직후",
+      "cover_line2": "거울 앞에 선 이유",
+      "cover_hook_ko": "귀를 자른 직후\n[gold]거울 앞에 선 이유[/gold]"
+    },
+    {
+      "episode": 6,
+      "series_badge": "고흐 특별전 · 06/10",
+      "artwork_ko": "별이 빛나는 밤",
+      "title_ko": "정신병원 창살 너머, 고흐가 본 소용돌이의 비밀 [고흐 특별전 6/10]",
+      "cover_line1": "정신병원 창살 너머",
+      "cover_line2": "소용돌이치는 밤",
+      "cover_hook_ko": "정신병원 창살 너머\n[gold]소용돌이치는 밤[/gold]"
+    },
+    {
+      "episode": 7,
+      "series_badge": "고흐 특별전 · 07/10",
+      "artwork_ko": "아이리스",
+      "title_ko": "무너져 가던 고흐를 버티게 한 단 한 송이 꽃 [고흐 특별전 7/10]",
+      "cover_line1": "무너진 고흐를 붙잡은",
+      "cover_line2": "보랏빛 꽃 한 송이",
+      "cover_hook_ko": "무너진 고흐를 붙잡은\n[gold]보랏빛 꽃 한 송이[/gold]"
+    },
+    {
+      "episode": 8,
+      "series_badge": "고흐 특별전 · 08/10",
+      "artwork_ko": "꽃피는 아몬드 나무",
+      "title_ko": "죽기 5개월 전, 고흐가 조카에게 남긴 유일한 봄 [고흐 특별전 8/10]",
+      "cover_line1": "죽기 5개월 전",
+      "cover_line2": "조카에게 남긴 봄",
+      "cover_hook_ko": "죽기 5개월 전\n[gold]조카에게 남긴 봄[/gold]"
+    },
+    {
+      "episode": 9,
+      "series_badge": "고흐 특별전 · 09/10",
+      "artwork_ko": "까마귀가 나는 밀밭",
+      "title_ko": "고흐의 마지막 그림? 까마귀 떼가 숨긴 진짜 의미 [고흐 특별전 9/10]",
+      "cover_line1": "마지막 폭풍 앞",
+      "cover_line2": "끝없는 밀밭의 고독",
+      "cover_hook_ko": "마지막 폭풍 앞\n[gold]끝없는 밀밭의 고독[/gold]"
+    },
+    {
+      "episode": 10,
+      "series_badge": "고흐 특별전 · 10/10",
+      "artwork_ko": "영원의 문에서",
+      "title_ko": "“고통은 영원하다” 고흐가 남긴 마지막 인간적 고백 [고흐 특별전 10/10]",
+      "cover_line1": "고흐가 세상에 남긴",
+      "cover_line2": "마지막 고백",
+      "cover_hook_ko": "고흐가 세상에 남긴\n[gold]마지막 고백[/gold]"
+    }
+  ]
+}

@@ -86,6 +86,8 @@ def validate_pre_render(
 
     # 4. Text checks (clichés, consecutive endings, legal leak, glyph coverage)
     all_text_parts: list[str] = []
+    if project.get("series_badge"):
+        all_text_parts.append(str(project["series_badge"]))
     prev_end = ""
     for cut in cuts:
         sub = str(cut.get("subtitle") or "").strip()

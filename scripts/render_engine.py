@@ -4,6 +4,7 @@ Uses only Pillow + fonttools + system FFmpeg subprocess (no MoviePy / ffmpeg-pyt
 """
 from __future__ import annotations
 
+import gc
 import math
 import re
 import subprocess
@@ -18,12 +19,14 @@ W, H = 1080, 1920
 FPS = 30
 MAX_SUBTITLE_WIDTH_PX = 720
 MAX_SUBTITLE_BOTTOM_Y = 1380
-SUBTITLE_FONT_SIZE = 48
+SUBTITLE_FONT_SIZE = 58
+SERIES_BADGE_Y = 236
+SERIES_BADGE_FONT_SIZE = 34
 WARM_WHITE = (247, 245, 240)
 
 _SEMANTIC_COLORS = {
     "default": (250, 248, 242),
-    "gold": (255, 201, 71),
+    "gold": (255, 216, 77),
     "red": (255, 107, 99),
     "blue": (126, 200, 255),
 }
@@ -32,15 +35,15 @@ _TAG_STRIP_RE = re.compile(r"\[/?(?:gold|red|blue)\]")
 
 
 def find_serif_font(lang: str = "ko") -> Path:
-    """Locate bundled serif font (MaruBuri / NotoSerifKR) in assets/fonts."""
+    """Locate bundled bold serif font (NotoSerifKR / MaruBuri) in assets/fonts."""
     font_dir = SKILL_ROOT / "assets" / "fonts"
     candidates = [
-        "MaruBuri-Bold.ttf",
-        "MaruBuri-SemiBold.ttf",
         "NotoSerifKR-Bold.otf",
         "NotoSerifKR-SemiBold.otf",
-        "MaruBuri-Regular.ttf",
+        "MaruBuri-Bold.ttf",
+        "MaruBuri-SemiBold.ttf",
         "NotoSerifKR-Regular.otf",
+        "MaruBuri-Regular.ttf",
     ]
     if lang.lower().startswith("ja"):
         candidates = [
@@ -125,41 +128,112 @@ def _wrap_semantic_lines(
     return wrapped[:2]  # Max 2 concise lines
 
 
+def make_bottom_gradient_overlay(
+    y_start: int = 940,
+    y_end: int = 1540,
+    max_alpha: int = 155,
+) -> Image.Image:
+    """Create a borderless, ultra-smooth bottom gradient scrim for subtitle legibility."""
+    strip = Image.new("RGBA", (1, H), (0, 0, 0, 0))
+    px = strip.load()
+    span = max(1, y_end - y_start)
+    for y in range(y_start, H):
+        if y <= y_end:
+            t = (y - y_start) / float(span)
+            eased = t * t * (3.0 - 2.0 * t)
+            alpha = int(round(max_alpha * eased))
+        else:
+            t_tail = (y - y_end) / float(max(1, H - y_end))
+            alpha = int(round(max_alpha + 15 * t_tail))
+        px[0, y] = (8, 8, 12, min(255, max(0, alpha)))
+    return strip.resize((W, H), Image.Resampling.NEAREST)
+
+
+def render_series_badge_overlay(
+    badge_text: str,
+    font_path: Path,
+    *,
+    y: int = SERIES_BADGE_Y,
+    font_size: int = SERIES_BADGE_FONT_SIZE,
+    tracking: float = 2.0,
+) -> Image.Image:
+    """Render museum exhibition pill badge inside top safe zone (y >= 220)."""
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    text = (badge_text or "").strip()
+    if not text:
+        return overlay
+
+    font = ImageFont.truetype(str(font_path), font_size)
+    if "·" in text:
+        idx_dot = text.index("·")
+        gold_part = text[:idx_dot].rstrip()
+        white_part = " " + text[idx_dot:].lstrip()
+        chars_roles = [(ch, "gold") for ch in gold_part] + [(ch, "default") for ch in white_part]
+    else:
+        chars_roles = [(ch, "gold") for ch in text]
+
+    total_tw = sum(font.getlength(ch) for ch, _ in chars_roles) + tracking * max(0, len(chars_roles) - 1)
+    bbox = font.getbbox(text)
+    glyph_h = max(font_size, bbox[3] - bbox[1])
+
+    pad_x = 30
+    pad_y = 14
+    pill_w = total_tw + pad_x * 2
+    pill_h = glyph_h + pad_y * 2
+    x0 = (W - pill_w) / 2.0
+    y0 = float(y)
+    x1 = x0 + pill_w
+    y1 = y0 + pill_h
+    radius = pill_h / 2.0
+
+    draw = ImageDraw.Draw(overlay)
+    draw.rounded_rectangle(
+        [(x0, y0), (x1, y1)],
+        radius=radius,
+        fill=(10, 10, 14, 145),
+        outline=(255, 208, 64, 125),
+        width=2,
+    )
+
+    cx = (W - total_tw) / 2.0
+    cy = y0 + (pill_h - glyph_h) / 2.0 - bbox[1]
+    for ch, role in chars_roles:
+        color = _SEMANTIC_COLORS.get(role, _SEMANTIC_COLORS["default"]) + (255,)
+        draw.text(
+            (cx, cy),
+            ch,
+            font=font,
+            fill=color,
+            stroke_width=1,
+            stroke_fill=(10, 10, 14, 170),
+        )
+        cx += font.getlength(ch) + tracking
+    return overlay
+
+
 def render_subtitle_overlay(
     text: str,
     font: ImageFont.FreeTypeFont,
     *,
     bottom_y: int = MAX_SUBTITLE_BOTTOM_Y,
+    font_size: int = SUBTITLE_FONT_SIZE,
+    max_width_px: int = MAX_SUBTITLE_WIDTH_PX,
+    stroke_width: int = 4,
 ) -> Image.Image:
-    """Render cinema_lyric serif subtitle (48px, <= 720px width, y <= 1380px, soft shadow)."""
+    """Render bold cinema_lyric serif subtitle (58px, <= 720px width, y <= 1380px, soft shadow)."""
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if not text.strip():
         return overlay
 
-    lines = _wrap_semantic_lines(text, font, MAX_SUBTITLE_WIDTH_PX)
+    lines = _wrap_semantic_lines(text, font, max_width_px)
     if not lines:
         return overlay
 
-    line_h = int(round(SUBTITLE_FONT_SIZE * 1.38))
+    line_h = int(round(font_size * 1.38))
     total_h = line_h * len(lines)
     top_y = max(240, min(bottom_y, MAX_SUBTITLE_BOTTOM_Y) - total_h)
 
-    # Borderless subtle dark gradient behind subtitle area for bright-bg readability
-    scrim = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    scrim_draw = ImageDraw.Draw(scrim)
-    g_top = max(0, top_y - 110)
-    g_bot = min(H, top_y + total_h + 120)
-    g_mid = (top_y + top_y + total_h) / 2.0
-    for y in range(g_top, g_bot):
-        if y <= g_mid:
-            t = (y - g_top) / max(1.0, g_mid - g_top)
-        else:
-            t = (g_bot - y) / max(1.0, g_bot - g_mid)
-        alpha = int(round(135 * (math.sin(t * math.pi * 0.5) ** 1.4)))
-        scrim_draw.line([(0, y), (W, y)], fill=(8, 8, 12, alpha))
-    overlay = Image.alpha_composite(overlay, scrim)
-
-    # Soft shadow layer
+    # Soft shadow layer (no dark band / no hard box)
     shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     s_draw = ImageDraw.Draw(shadow)
     for l_idx, line_tokens in enumerate(lines):
@@ -167,11 +241,11 @@ def render_subtitle_overlay(
         lw = font.getlength(plain_line)
         x = (W - lw) / 2.0
         y = top_y + l_idx * line_h
-        s_draw.text((x + 2, y + 3), plain_line, font=font, fill=(0, 0, 0, 210))
+        s_draw.text((x + 2, y + 3), plain_line, font=font, fill=(0, 0, 0, 220))
     shadow = shadow.filter(ImageFilter.GaussianBlur(radius=4))
     overlay = Image.alpha_composite(overlay, shadow)
 
-    # Crisp foreground text with 2px dark outline + semantic colors
+    # Crisp foreground text with dark outline + semantic gold/accent colors
     t_draw = ImageDraw.Draw(overlay)
     for l_idx, line_tokens in enumerate(lines):
         plain_line = "".join(c for c, _ in line_tokens)
@@ -185,22 +259,26 @@ def render_subtitle_overlay(
                 ch,
                 font=font,
                 fill=color,
-                stroke_width=2,
-                stroke_fill=(12, 12, 16, 220),
+                stroke_width=stroke_width,
+                stroke_fill=(10, 10, 14, 240),
             )
             cx += font.getlength(ch)
     return overlay
 
 
 def _make_ambient_blur_bg(img: Image.Image) -> Image.Image:
-    """Create full-bleed 1080x1920 ambient blurred artwork background."""
+    """Create full-bleed 1080x1920 ambient blurred artwork background without huge intermediate buffers."""
     iw, ih = img.size
-    scale = max(W / float(iw), H / float(ih))
-    nw, nh = int(math.ceil(iw * scale)), int(math.ceil(ih * scale))
-    bg = img.resize((nw, nh), Image.Resampling.LANCZOS)
-    left = (nw - W) // 2
-    top = (nh - H) // 2
-    bg = bg.crop((left, top, left + W, top + H))
+    target_aspect = W / float(H)
+    if (iw / float(ih)) > target_aspect:
+        ch = ih
+        cw = max(1, int(round(ch * target_aspect)))
+    else:
+        cw = iw
+        ch = max(1, int(round(cw / target_aspect)))
+    x0 = max(0, (iw - cw) // 2)
+    y0 = max(0, (ih - ch) // 2)
+    bg = img.crop((x0, y0, x0 + cw, y0 + ch)).resize((W, H), Image.Resampling.BILINEAR)
     bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
     # Subtle dark vignette so artwork & subtitle pop cleanly
     dark = Image.new("RGBA", (W, H), (8, 8, 12, 125))
@@ -265,17 +343,17 @@ def _render_affine_frame(
             resample=Image.Resampling.BICUBIC,
         )
 
-    # Framed artwork over ambient_blur_bg
+    # Framed artwork centered optically over ambient_blur_bg
     frame = bg_img.copy()
     iw, ih = src_img.size
-    fit_w = int(W * 0.88)
+    fit_w = int(W * 0.90)
     fit_h = int(round(fit_w * (ih / float(iw))))
-    if fit_h > int(H * 0.58):
-        fit_h = int(H * 0.58)
+    if fit_h > int(H * 0.54):
+        fit_h = int(H * 0.54)
         fit_w = int(round(fit_h * (iw / float(ih))))
     art_resized = src_img.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
     px = (W - fit_w) // 2
-    py = int(H * 0.16)
+    py = max(220, (H - fit_h) // 2 - 140)
     frame.paste(art_resized, (px, py))
     return frame
 
@@ -342,11 +420,81 @@ def generate_safezone_debug_grid(
     return out_path
 
 
+def generate_exhibition_cover(
+    artwork_img: Image.Image,
+    hook_text: str,
+    subtitle_meta: str,
+    font_path: Path,
+    out_path: Path,
+    *,
+    series_badge: str = "",
+    roi: dict[str, Any] | None = None,
+) -> Path:
+    """Generate unified 1080x1920 cover (cover_{lang}.jpg) inside IG 3:4 / TikTok / Shorts safezone (y:340..1440, x:90..990)."""
+    iw, ih = artwork_img.size
+    box = _compute_roi_box(roi, iw, ih, default_zoom=1.18)
+    bg = _make_ambient_blur_bg(artwork_img)
+    frame = _render_affine_frame(artwork_img, bg, box, box, 0.0, full_bleed=True)
+
+    # Borderless smooth dark gradient behind central-to-bottom text area (works on bright paintings too)
+    grad = make_bottom_gradient_overlay(y_start=780, y_end=1580, max_alpha=180)
+    frame.paste(grad, (0, 0), grad)
+
+    # Top museum pill badge at y=380 (42px, inside y>=340 safezone)
+    if series_badge.strip():
+        badge_ov = render_series_badge_overlay(
+            series_badge,
+            font_path,
+            y=380,
+            font_size=42,
+            tracking=2.5,
+        )
+        frame.paste(badge_ov, (0, 0), badge_ov)
+
+    # Main 2-line hook (80px bold serif, <=900px wide for >=90px side margins, y: ~1100..1310)
+    if hook_text.strip():
+        hook_font = ImageFont.truetype(str(font_path), 80)
+        hook_ov = render_subtitle_overlay(
+            hook_text,
+            hook_font,
+            bottom_y=1315,
+            font_size=80,
+            max_width_px=900,
+            stroke_width=5,
+        )
+        frame.paste(hook_ov, (0, 0), hook_ov)
+
+    # Thin gold divider + artwork title (year) at y=1380 (inside y<=1440 safezone)
+    if subtitle_meta.strip():
+        ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        d.line([(W // 2 - 48, 1348), (W // 2 + 48, 1348)], fill=(255, 216, 77, 195), width=2)
+        meta_font = ImageFont.truetype(str(font_path), 30)
+        mw = meta_font.getlength(subtitle_meta.strip())
+        mx = (W - mw) / 2.0
+        my = 1368
+        d.text(
+            (mx, my),
+            subtitle_meta.strip(),
+            font=meta_font,
+            fill=(245, 242, 235, 240),
+            stroke_width=2,
+            stroke_fill=(10, 10, 14, 190),
+        )
+        frame.paste(ov, (0, 0), ov)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    frame.save(out_path, quality=95)
+    return out_path
+
+
 def generate_reels_cover(
     artwork_img: Image.Image,
     hook_text: str,
     font_path: Path,
     out_path: Path,
+    *,
+    series_badge: str = "",
 ) -> Path:
     """Generate 1080x1920 Reels cover respecting 3:4 profile grid safezone (1080x1440 centered)."""
     bg = _make_ambient_blur_bg(artwork_img)
@@ -360,9 +508,15 @@ def generate_reels_cover(
     art = artwork_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
     bg.paste(art, ((W - target_w) // 2, 340))
 
+    if series_badge.strip():
+        badge_ov = render_series_badge_overlay(series_badge, font_path, y=250)
+        bg = Image.alpha_composite(bg.convert("RGBA"), badge_ov).convert("RGB")
+
     if hook_text.strip():
-        fnt = ImageFont.truetype(str(font_path), 54)
-        sub_ov = render_subtitle_overlay(hook_text, fnt, bottom_y=1480)
+        bottom_grad = make_bottom_gradient_overlay()
+        bg = Image.alpha_composite(bg.convert("RGBA"), bottom_grad).convert("RGB")
+        fnt = ImageFont.truetype(str(font_path), SUBTITLE_FONT_SIZE)
+        sub_ov = render_subtitle_overlay(hook_text, fnt, bottom_y=1480, font_size=SUBTITLE_FONT_SIZE)
         bg = Image.alpha_composite(bg.convert("RGBA"), sub_ov).convert("RGB")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,7 +537,15 @@ def render_video_and_assets(
     build_dir.mkdir(parents=True, exist_ok=True)
 
     font_path = find_serif_font(lang)
-    sub_font = ImageFont.truetype(str(font_path), SUBTITLE_FONT_SIZE)
+    sub_font_size = int(project.get("subtitle_font_size") or SUBTITLE_FONT_SIZE)
+    sub_font = ImageFont.truetype(str(font_path), sub_font_size)
+    series_badge_text = str(project.get("series_badge") or "").strip()
+    series_badge_overlay = (
+        render_series_badge_overlay(series_badge_text, font_path)
+        if series_badge_text
+        else None
+    )
+    bottom_grad_overlay = make_bottom_gradient_overlay()
 
     artworks_map: dict[str, Image.Image] = {}
     bg_map: dict[str, Image.Image] = {}
@@ -393,8 +555,11 @@ def render_video_and_assets(
         if not ap.is_absolute():
             ap = project_root / ap
         img = Image.open(ap).convert("RGB")
+        if max(img.size) > 3200:
+            img.thumbnail((3200, 3200), Image.Resampling.LANCZOS)
         artworks_map[aid] = img
         bg_map[aid] = _make_ambient_blur_bg(img)
+        gc.collect()
 
     silent_mp4 = build_dir / "silent_video.mp4"
     ffmpeg_cmd = [
@@ -402,13 +567,9 @@ def render_video_and_assets(
         "-y",
         "-nostdin",
         "-f",
-        "rawvideo",
+        "image2pipe",
         "-vcodec",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        f"{W}x{H}",
+        "ppm",
         "-r",
         str(FPS),
         "-i",
@@ -416,7 +577,9 @@ def render_video_and_assets(
         "-c:v",
         "libx264",
         "-preset",
-        "medium",
+        "faster",
+        "-threads",
+        "2",
         "-crf",
         "18",
         "-pix_fmt",
@@ -439,13 +602,55 @@ def render_video_and_assets(
     sample_debug_frame: Image.Image | None = None
     cuts = timeline["cuts"]
 
+    first_art = next(iter(artworks_map.values()))
+    pub = project.get("publishing") or {}
+    cover_cfg = project.get("cover") or {}
+    cover_hook = str(
+        cover_cfg.get(f"hook_{lang}")
+        or pub.get(f"reels_hook_{lang}")
+        or cuts[0].get("subtitle")
+        or project.get("title", "")
+    ).strip()
+    cover_sub = str(cover_cfg.get(f"subtitle_{lang}") or "").strip()
+    if not cover_sub:
+        for cut in cuts:
+            pl = cut.get("plaque_lines") or []
+            if pl:
+                cover_sub = str(pl[0]).strip()
+                break
+    cover_roi = cover_cfg.get("roi") or cuts[0].get("start_roi")
+    cover_path = generate_exhibition_cover(
+        first_art,
+        cover_hook,
+        cover_sub,
+        font_path,
+        out_dir / f"cover_{lang}.jpg",
+        series_badge=series_badge_text,
+        roi=cover_roi,
+    )
+
     try:
+        if bool(project.get("include_cover_intro", False)):
+            intro_frames = max(1, int(project.get("intro_cover_frames") or 3))
+            cover_img = Image.open(cover_path).convert("RGB")
+            import io
+            cbuf = io.BytesIO()
+            cover_img.save(cbuf, format="PPM")
+            cbytes = cbuf.getvalue()
+            cbuf.close()
+            for _ in range(intro_frames):
+                proc.stdin.write(cbytes)
+            cover_img.close()
         for c_idx, cut in enumerate(cuts):
             dur = float(cut["duration_sec"])
             n_frames = max(1, int(round(dur * FPS)))
             shot_type = str(cut.get("shot_type") or "push_in")
             sub_text = str(cut.get("subtitle") or "").strip()
-            sub_overlay = render_subtitle_overlay(sub_text, sub_font) if sub_text else None
+            sub_overlay = (
+                render_subtitle_overlay(sub_text, sub_font, font_size=sub_font_size)
+                if sub_text
+                else None
+            )
 
             if shot_type == "gallery_linger_voice":
                 end_aid = str(cut.get("artwork_id") or (next(iter(artworks_map.keys()))))
@@ -455,10 +660,17 @@ def render_video_and_assets(
                     artwork_img=artworks_map.get(end_aid),
                 )
                 if sub_overlay is not None:
-                    linger_frame = Image.alpha_composite(linger_frame.convert("RGBA"), sub_overlay).convert("RGB")
-                linger_bytes = linger_frame.tobytes()
+                    linger_frame.paste(sub_overlay, (0, 0), sub_overlay)
+                import io
+                ppm_buf = io.BytesIO()
+                linger_frame.save(ppm_buf, format="PPM")
+                linger_bytes = ppm_buf.getvalue()
+                ppm_buf.close()
                 for _ in range(n_frames):
                     proc.stdin.write(linger_bytes)
+                del linger_bytes
+                linger_frame.close()
+                gc.collect()
                 continue
 
             aid = str(cut.get("artwork_id") or (next(iter(artworks_map.keys()))))
@@ -481,10 +693,18 @@ def render_video_and_assets(
                 prog = f_idx / float(max(1, n_frames - 1))
                 frame = _render_affine_frame(src_img, bg_img, s_box, e_box, prog, full_bleed=full_bleed)
                 if sub_overlay is not None:
-                    frame = Image.alpha_composite(frame.convert("RGBA"), sub_overlay).convert("RGB")
+                    frame.paste(bottom_grad_overlay, (0, 0), bottom_grad_overlay)
+                if series_badge_overlay is not None:
+                    frame.paste(series_badge_overlay, (0, 0), series_badge_overlay)
+                if sub_overlay is not None:
+                    frame.paste(sub_overlay, (0, 0), sub_overlay)
                 if sample_debug_frame is None and sub_overlay is not None:
                     sample_debug_frame = frame.copy()
-                proc.stdin.write(frame.tobytes())
+                frame.save(proc.stdin, format="PPM")
+                frame.close()
+                if f_idx % 30 == 0:
+                    gc.collect()
+            gc.collect()
 
         proc.stdin.close()
         ret = proc.wait(timeout=300)
@@ -504,13 +724,17 @@ def render_video_and_assets(
 
     debug_grid_path = generate_safezone_debug_grid(sample_debug_frame, out_dir / "debug_safezone_grid.jpg")
 
-    first_art = next(iter(artworks_map.values()))
-    pub = project.get("publishing") or {}
-    cover_hook = str(pub.get(f"reels_hook_{lang}") or cuts[0].get("subtitle") or project.get("title", "")).strip()
-    reels_cover_path = generate_reels_cover(first_art, cover_hook, font_path, out_dir / f"reels_cover_{lang}.jpg")
+    reels_cover_path = generate_reels_cover(
+        first_art,
+        cover_hook,
+        font_path,
+        out_dir / f"reels_cover_{lang}.jpg",
+        series_badge=series_badge_text,
+    )
 
     return {
         "silent_mp4": silent_mp4,
         "debug_safezone_grid": debug_grid_path,
+        "cover": cover_path,
         "reels_cover": reels_cover_path,
     }

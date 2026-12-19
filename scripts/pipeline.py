@@ -112,6 +112,7 @@ def run_pipeline(
         "ok": True,
         "out_dir": str(out_dir),
         "final_mp4": str(final_mp4),
+        "cover": str(render_res["cover"]),
         "reels_cover": str(render_res["reels_cover"]),
         "debug_safezone_grid": str(render_res["debug_safezone_grid"]),
         "pre_warnings": pre_qc["warnings"],

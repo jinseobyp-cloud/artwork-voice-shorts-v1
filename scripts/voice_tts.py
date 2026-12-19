@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import struct
 import subprocess
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -146,18 +148,32 @@ def synthesize_cut_tts(
     if voice_direction.strip():
         prompt = f"[Voice Direction: {voice_direction.strip()}]\n{prompt}"
 
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-                )
-            ),
-        ),
-    )
+    response = None
+    for attempt in range(5):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
+                        )
+                    ),
+                ),
+            )
+            break
+        except Exception as exc:
+            msg = str(exc)
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                m = re.search(r"retry in (\d+(?:\.\d+)?)s", msg, re.IGNORECASE)
+                wait_s = float(m.group(1)) + 2.0 if m else 25.0
+                if attempt < 4:
+                    print(f"[TTS] Rate limit (429) hit; waiting {wait_s:.1f}s before retry {attempt + 1}/4...", flush=True)
+                    time.sleep(wait_s)
+                    continue
+            raise
 
     audio_bytes: bytes | None = None
     mime_type = ""
@@ -188,6 +204,144 @@ def synthesize_cut_tts(
     return out_wav
 
 
+def _detect_silences(wav_path: Path, noise_db: str = "-38dB", min_dur: float = 0.35) -> list[tuple[float, float, float]]:
+    """Run ffmpeg silencedetect and return list of (start, end, duration) in seconds."""
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-i", str(wav_path),
+            "-af", f"silencedetect=noise={noise_db}:d={min_dur:.2f}",
+            "-f", "null", "-",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    starts: list[float] = []
+    silences: list[tuple[float, float, float]] = []
+    for line in proc.stderr.splitlines():
+        ms = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if ms:
+            starts.append(float(ms.group(1)))
+            continue
+        me = re.search(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)", line)
+        if me and starts:
+            s0 = starts.pop(0)
+            s1 = float(me.group(1))
+            sd = float(me.group(2))
+            silences.append((s0, s1, sd))
+    return silences
+
+
+def _choose_split_points_dp(
+    silences: list[tuple[float, float, float]],
+    targets: list[float],
+    total_dur: float,
+) -> list[float]:
+    """Select K=len(targets) ordered silence midpoints matching expected proportional boundaries."""
+    k_cnt = len(targets)
+    if k_cnt == 0:
+        return []
+    m_cnt = len(silences)
+    if m_cnt < k_cnt:
+        return targets
+
+    mids = [(s0 + s1) * 0.5 for s0, s1, _ in silences]
+    durs = [sd for _, _, sd in silences]
+
+    # DP[i][j] = min cost to assign first i targets to silence j as the i-th split
+    inf = 1e18
+    dp = [[inf] * m_cnt for _ in range(k_cnt)]
+    parent = [[-1] * m_cnt for _ in range(k_cnt)]
+
+    for j in range(m_cnt):
+        cost = abs(mids[j] - targets[0]) - min(1.2, durs[j]) * 1.5
+        dp[0][j] = cost
+
+    for i in range(1, k_cnt):
+        for j in range(i, m_cnt):
+            step_cost = abs(mids[j] - targets[i]) - min(1.2, durs[j]) * 1.5
+            best_prev = inf
+            best_p = -1
+            for p in range(i - 1, j):
+                if mids[j] - mids[p] < 0.45:
+                    continue
+                if dp[i - 1][p] < best_prev:
+                    best_prev = dp[i - 1][p]
+                    best_p = p
+            if best_p != -1:
+                dp[i][j] = best_prev + step_cost
+                parent[i][j] = best_p
+
+    best_last = min(range(k_cnt - 1, m_cnt), key=lambda j: dp[k_cnt - 1][j])
+    if dp[k_cnt - 1][best_last] >= inf * 0.5:
+        return targets
+
+    chosen_idx = [0] * k_cnt
+    cur = best_last
+    for i in range(k_cnt - 1, -1, -1):
+        chosen_idx[i] = cur
+        cur = parent[i][cur]
+    return [max(0.05, min(total_dur - 0.05, mids[idx])) for idx in chosen_idx]
+
+
+def _split_full_wav_by_silences(
+    full_wav: Path,
+    voiced_narrations: list[str],
+    out_wavs: list[Path],
+) -> None:
+    """Split a single full-narration WAV into per-cut normalized WAVs using silence detection."""
+    n = len(voiced_narrations)
+    if n == 0:
+        return
+    if n == 1:
+        normalize_wav_48k(full_wav, out_wavs[0], trim_silence=True)
+        return
+
+    total_dur = probe_wav_duration_ffprobe(full_wav)
+    char_counts = [max(1, len(re.sub(r"\s+", "", txt))) for txt in voiced_narrations]
+    total_chars = float(sum(char_counts))
+    targets: list[float] = []
+    acc = 0
+    for c in char_counts[:-1]:
+        acc += c
+        targets.append(total_dur * (acc / total_chars))
+
+    silences: list[tuple[float, float, float]] = []
+    for noise_db, min_d in (("-38dB", 0.35), ("-36dB", 0.25), ("-34dB", 0.16), ("-32dB", 0.10)):
+        cand = _detect_silences(full_wav, noise_db=noise_db, min_dur=min_d)
+        # Exclude leading/trailing silence near 0 or total_dur
+        cand = [(s0, s1, sd) for s0, s1, sd in cand if s0 > 0.35 and s1 < total_dur - 0.35]
+        if len(cand) >= n - 1:
+            silences = cand
+            break
+        if len(cand) > len(silences):
+            silences = cand
+
+    splits = _choose_split_points_dp(silences, targets, total_dur)
+    bounds = [0.0, *splits, total_dur]
+
+    for i, out_wav in enumerate(out_wavs):
+        t0, t1 = bounds[i], bounds[i + 1]
+        seg_tmp = out_wav.with_suffix(".seg.wav")
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-nostdin",
+                "-i", str(full_wav),
+                "-ss", f"{t0:.4f}",
+                "-to", f"{t1:.4f}",
+                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+                str(seg_tmp),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+        normalize_wav_48k(seg_tmp, out_wav, trim_silence=True)
+        if seg_tmp.exists():
+            seg_tmp.unlink()
+
+
 def generate_voice_and_timeline(
     project: dict[str, Any],
     project_root: Path,
@@ -214,6 +368,44 @@ def generate_voice_and_timeline(
     cuts = list(project.get("cuts") or [])
     if not cuts:
         raise ValueError("project.json에 'cuts' 항목이 비어 있습니다.")
+
+    # Permanent default: single-call full-script TTS + silence-based automatic cut splitting
+    single_call_tts = bool(project.get("single_call_tts", True))
+    if single_call_tts and not scratch_mode:
+        voiced_items: list[tuple[int, str, str, Path]] = []
+        for idx, cut in enumerate(cuts, start=1):
+            narration = str(cut.get(f"narration_{lang}") or cut.get("narration") or "").strip()
+            if not narration:
+                continue
+            existing_wav = cut.get(f"audio_{lang}") or cut.get("audio")
+            wav_path = voice_dir / f"cut_{idx:02d}.wav"
+            if existing_wav and (project_root / existing_wav).is_file():
+                continue
+            direction = str(cut.get(f"voice_direction_{lang}") or cut.get("voice_direction") or "").strip()
+            voiced_items.append((idx, narration, direction, wav_path))
+
+        need_tts = any(not item[3].is_file() for item in voiced_items) or bool(project.get("force_tts", False))
+        if voiced_items and need_tts:
+            base_dir = str(tts_cfg.get(f"voice_direction_{lang}") or voiced_items[0][2] or "낮고 차분한 다큐멘터리 톤, 1.0배속의 자연스러운 호흡").strip()
+            full_direction = (
+                f"{base_dir}. Read each of the following {len(voiced_items)} paragraphs in order, "
+                "pausing clearly for about 1.0 second between paragraphs. Do not read any brackets or labels."
+            )
+            full_narration = "\n\n".join(item[1] for item in voiced_items)
+            full_wav = voice_dir / "full_narration.wav"
+            synthesize_cut_tts(
+                api_key=api_key,
+                narration=full_narration,
+                voice_direction=full_direction,
+                out_wav=full_wav,
+                voice_name=voice_name,
+                model=model,
+            )
+            _split_full_wav_by_silences(
+                full_wav,
+                [item[1] for item in voiced_items],
+                [item[3] for item in voiced_items],
+            )
 
     timeline_cuts: list[dict[str, Any]] = []
     cursor = 0.0
