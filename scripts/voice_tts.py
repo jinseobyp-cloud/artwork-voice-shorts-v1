@@ -369,8 +369,10 @@ def generate_voice_and_timeline(
     if not cuts:
         raise ValueError("project.json에 'cuts' 항목이 비어 있습니다.")
 
-    # Permanent default: single-call full-script TTS + silence-based automatic cut splitting
-    single_call_tts = bool(project.get("single_call_tts", True))
+    # Permanent default: ALWAYS force single-call full-script TTS + silence-based automatic cut splitting,
+    # ignoring "single_call_tts": false in project.json unless ALLOW_PER_CUT_TTS=1 is explicitly set.
+    allow_per_cut = os.environ.get("ALLOW_PER_CUT_TTS", "").strip() == "1"
+    single_call_tts = not allow_per_cut
     if single_call_tts and not scratch_mode:
         voiced_items: list[tuple[int, str, str, Path]] = []
         for idx, cut in enumerate(cuts, start=1):
@@ -393,6 +395,7 @@ def generate_voice_and_timeline(
             )
             full_narration = "\n\n".join(item[1] for item in voiced_items)
             full_wav = voice_dir / "full_narration.wav"
+            print("[TTS 1회 일괄 호출 모드 적용됨]", flush=True)
             synthesize_cut_tts(
                 api_key=api_key,
                 narration=full_narration,
@@ -428,6 +431,11 @@ def generate_voice_and_timeline(
             elif scratch_mode:
                 _synthesize_scratch_wav(wav_path, narration)
             else:
+                if not allow_per_cut:
+                    raise RuntimeError(
+                        f"컷별 다중 TTS 호출이 영구 차단되어 있습니다 (cut_{idx:02d}). "
+                        "1회 일괄 호출 모드에서 WAV 분할이 누락되지 않았는지 확인하세요."
+                    )
                 synthesize_cut_tts(
                     api_key=api_key,
                     narration=narration,
